@@ -135,6 +135,7 @@ canvas {
 }
 .btn:hover { transform: translateY(-1px); filter: brightness(1.02); }
 .btn:active { transform: translateY(0); }
+.btn:focus-visible { outline: 2px solid #8fe3ff; outline-offset: 3px; }
 .footer-note {
   width: min(100%, 632px);
   margin: 10px auto 0;
