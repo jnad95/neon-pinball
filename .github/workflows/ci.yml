@@ -1,0 +1,65 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.x'
+
+      - name: JavaScript syntax check
+        run: node --check game.js
+
+      - name: Python syntax check
+        run: python -m py_compile generate_assets.py
+
+      - name: Verify required project files
+        run: |
+          test -f index.html
+          test -f style.css
+          test -f game.js
+          test -f README.md
+          test -d assets
+          test -f assets/table.png
+          test -f assets/ball.png
+
+      - name: Verify asset references resolve
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          import re, sys
+          root = Path('.')
+          html = (root/'index.html').read_text()
+          js = (root/'game.js').read_text()
+          missing = []
+          for ref in re.findall(r'''(?:src|href)=["']([^"']+)["']''', html):
+              if ref.startswith(('http://','https://','data:','mailto:','#')): continue
+              p = root/ref
+              if not p.exists(): missing.append(ref)
+          for name in re.findall(r'assets/\$\{name\}\.png|assets/[a-zA-Z0-9_\-]+\.png', js):
+              # handled by names list; check declared names
+              pass
+          names = re.search(r'const assetNames\s*=\s*\[(.*?)\];', js, re.S)
+          if not names:
+              print('Could not find assetNames'); sys.exit(1)
+          for n in re.findall(r'"([^"]+)"', names.group(1)):
+              p = root/f'assets/{n}.png'
+              if not p.exists(): missing.append(str(p))
+          if missing:
+              print('Missing references:'); [print(m) for m in missing]; sys.exit(1)
+          print('All referenced assets/files present.')
+          PY
