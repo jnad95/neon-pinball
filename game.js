@@ -20,7 +20,7 @@
   const images = {};
 
   let score = 0;
-  let best = parseInt(localStorage.getItem("pinball_best_neon") || "0", 10) || 0;
+  let best = 0;
   let ballsLeft = 3;
   let multiplier = 1;
   let combo = 0;
@@ -42,6 +42,24 @@
   let frameCount = 0;
   let muted = false;
   let audioCtx = null;
+
+  function safeGetStorage(key) {
+    try {
+      return localStorage.getItem(key);
+    } catch (e) {
+      return null;
+    }
+  }
+
+  function safeSetStorage(key, value) {
+    try {
+      localStorage.setItem(key, value);
+    } catch (e) {
+      // ignore storage failures (private mode/quota)
+    }
+  }
+
+  best = parseInt(safeGetStorage("pinball_best_neon") || "0", 10) || 0;
 
   const bumpers = [
     { x: 210, y: 245, r: 42, flash: 0 },
@@ -134,22 +152,37 @@
     return Math.max(lo, Math.min(hi, v));
   }
 
-  function beep(freq, duration, type, gain) {
-    if (muted) return;
+  function ensureAudio() {
+    if (muted) return null;
     try {
-      if (!audioCtx) audioCtx = new AudioContext();
-      const osc = audioCtx.createOscillator();
-      const vol = audioCtx.createGain();
-      osc.type = type || "sine";
-      osc.frequency.setValueAtTime(freq, audioCtx.currentTime);
-      vol.gain.setValueAtTime(gain || 0.035, audioCtx.currentTime);
-      vol.gain.exponentialRampToValueAtTime(0.0001, audioCtx.currentTime + duration);
-      osc.connect(vol);
-      vol.connect(audioCtx.destination);
-      osc.start();
-      osc.stop(audioCtx.currentTime + duration);
+      const Ctx = window.AudioContext || window.webkitAudioContext;
+      if (!Ctx) return null;
+      if (!audioCtx) audioCtx = new Ctx();
+      if (audioCtx.state === "suspended") {
+        audioCtx.resume().catch(() => {});
+      }
+      return audioCtx;
     } catch (e) {
-      muted = true;
+      return null;
+    }
+  }
+
+  function beep(freq, duration, type, gain) {
+    const ctxAudio = ensureAudio();
+    if (!ctxAudio) return;
+    try {
+      const osc = ctxAudio.createOscillator();
+      const vol = ctxAudio.createGain();
+      osc.type = type || "sine";
+      osc.frequency.setValueAtTime(freq, ctxAudio.currentTime);
+      vol.gain.setValueAtTime(gain || 0.035, ctxAudio.currentTime);
+      vol.gain.exponentialRampToValueAtTime(0.0001, ctxAudio.currentTime + duration);
+      osc.connect(vol);
+      vol.connect(ctxAudio.destination);
+      osc.start();
+      osc.stop(ctxAudio.currentTime + duration);
+    } catch (e) {
+      // ignore transient audio errors
     }
   }
 
@@ -201,13 +234,20 @@
     targetResetTimer = 0;
   }
 
+  function clearInputs() {
+    plungerHolding = false;
+    plungerCharge = 0;
+    flippers.left.pressed = false;
+    flippers.right.pressed = false;
+  }
+
   function fullReset() {
     score = 0;
     ballsLeft = 3;
     multiplier = 1;
     combo = 0;
     comboTimer = 0;
-    ballSaveTimer = 8;
+    ballSaveTimer = 0;
     plungerCharge = 0;
     plungerHolding = false;
     nudgeCount = 0;
@@ -236,7 +276,7 @@
     score += total;
     if (score > best) {
       best = score;
-      localStorage.setItem("pinball_best_neon", String(best));
+      safeSetStorage("pinball_best_neon", String(best));
     }
     if (label) {
       texts.push({ x: x, y: y, text: `${label} +${total}`, life: 1.15, max: 1.15, color: "#ffe58a" });
@@ -583,6 +623,7 @@
     if (ballSaveTimer > 0) ballSaveTimer = Math.max(0, ballSaveTimer - dt);
     if (tiltTimer > 0) tiltTimer = Math.max(0, tiltTimer - dt);
     if (jackpotBanner > 0) jackpotBanner = Math.max(0, jackpotBanner - dt);
+    if (nudgeCount > 0) nudgeCount = Math.max(0, nudgeCount - dt * 0.8);
     if (targetResetTimer > 0) {
       targetResetTimer -= dt;
       if (targetResetTimer <= 0) resetTargets();
@@ -628,15 +669,19 @@
         if (ballSaveTimer > 0) {
           ballSaveTimer = 0;
           balls.push(makePlungerBall());
+          clearInputs();
           setStatus("Ball saved! Relaunch.");
         } else {
           ballsLeft -= 1;
           if (ballsLeft > 0) {
             balls.push(makePlungerBall());
+            clearInputs();
             setStatus(`Ball ${4 - ballsLeft} ready. Hold Space.`);
           } else {
             gameOver = true;
             started = false;
+            paused = false;
+            clearInputs();
             showOverlay("Game Over", `Final score: ${score}. Best: ${best}.`, "Play Again");
             setStatus("Game over. Press R or Play Again.");
           }
@@ -663,7 +708,7 @@
 
   function launchPlunger() {
     if (!started || paused || gameOver) return;
-    const ball = balls.find((b) => b.inPlunger || (!b.dead && b.x > 548 && b.y > 760 && Math.abs(b.vy) < 100));
+    const ball = balls.find((b) => b.inPlunger);
     if (!ball) return;
     ball.inPlunger = false;
     ball.x = 566;
@@ -672,6 +717,7 @@
     ball.vy = -(1050 + plungerCharge * 350);
     plungerHolding = false;
     plungerCharge = 0;
+    ballSaveTimer = 8;
     addBurst(566, 820, "#8ee6ff", 8);
     beep(180 + 260 * ball.vy / -1400, 0.12, "square", 0.035);
     setStatus("Ball launched!");
@@ -690,7 +736,7 @@
   }
 
   function nudge() {
-    if (!started || paused || gameOver) return;
+    if (!started || paused || gameOver || tiltTimer > 0) return;
     nudgeCount += 1;
     balls.forEach((ball) => {
       if (!ball.inPlunger) {
@@ -703,13 +749,13 @@
     if (nudgeCount >= 5) {
       tiltTimer = 2.2;
       nudgeCount = 0;
-      flippers.left.pressed = false;
-      flippers.right.pressed = false;
+      clearInputs();
       setStatus("TILT! Flippers disabled briefly.");
     }
   }
 
   function startGame() {
+    ensureAudio();
     if (gameOver) {
       fullReset();
       started = true;
@@ -736,6 +782,7 @@
   }
 
   function restartGame() {
+    ensureAudio();
     fullReset();
     started = true;
     paused = false;
@@ -748,6 +795,7 @@
   function togglePause() {
     if (!started || gameOver) return;
     paused = !paused;
+    clearInputs();
     if (paused) {
       showOverlay("Paused", "The table is frozen. Resume when ready.", "Resume");
       setStatus("Paused.");
@@ -764,6 +812,7 @@
     }
     if (key === "m") {
       muted = !muted;
+      if (!muted) ensureAudio();
       setStatus(muted ? "Sound muted." : "Sound on.");
       return;
     }
@@ -780,6 +829,7 @@
       return;
     }
     if (!started) startGame();
+    if (!started || paused || gameOver) return;
     if (key === "arrowleft" || key === "a") pressFlipper("left");
     else if (key === "arrowright" || key === "d") pressFlipper("right");
     else if (key === "arrowup" || key === "w") nudge();
@@ -794,8 +844,9 @@
     if (key === "arrowleft" || key === "a") releaseFlipper("left");
     else if (key === "arrowright" || key === "d") releaseFlipper("right");
     else if (key === " ") {
-      if (plungerHolding) launchPlunger();
+      if (plungerHolding && started && !paused && !gameOver) launchPlunger();
       plungerHolding = false;
+      if (!started || paused || gameOver) plungerCharge = 0;
     }
   }
 
@@ -825,8 +876,9 @@
   window.addEventListener("pointerup", () => {
     releaseFlipper("left");
     releaseFlipper("right");
-    if (plungerHolding) launchPlunger();
+    if (plungerHolding && started && !paused && !gameOver) launchPlunger();
     plungerHolding = false;
+    if (!started || paused || gameOver) plungerCharge = 0;
   });
 
   window.addEventListener("pointercancel", () => {
